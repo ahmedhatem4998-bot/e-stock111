@@ -1,6 +1,6 @@
 
 import React, { useEffect, useRef, useState, useLayoutEffect } from 'react';
-import { GoogleGenAI, Type, FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, Type, FunctionDeclaration, Chat } from '@google/genai';
 import { db } from '../services/db';
 import { ChatLog } from '../types';
 
@@ -33,7 +33,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
   const [logoClicks, setLogoClicks] = useState(0);
   const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
-  const chatRef = useRef<any>(null);
+  const chatRef = useRef<Chat | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null); // Ref for text input
@@ -56,6 +56,19 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
         }, 100);
     }
   }, [isLoading, isEnding]);
+
+  // --- AUTO SAVE LOGIC ---
+  useEffect(() => {
+      // Only auto-save if we have actual conversation (more than just the welcome message)
+      if (messages.length > 1) {
+          const sessionData = {
+              id: sessionId,
+              messages: messages,
+              timestamp: Number(sessionId)
+          };
+          localStorage.setItem('est_autosave_session', JSON.stringify(sessionData));
+      }
+  }, [messages, sessionId]);
 
   const searchKBTool: FunctionDeclaration = {
     name: 'search_knowledge_base',
@@ -125,7 +138,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
             const landingConfig = await db.getLandingConfig();
             
             // Truncate documentation if it's too large to prevent Payload Too Large errors
-            const MAX_CONTEXT_LENGTH = 100000;
+            const MAX_CONTEXT_LENGTH = 150000;
             let safeDocs = manualDocs || "";
             if (safeDocs.length > MAX_CONTEXT_LENGTH) {
                 console.warn("System instructions too large, truncating...");
@@ -134,7 +147,8 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
             
             let snippetsInstruction = '';
             if (snippets.length > 0) {
-                snippetsInstruction = `\n\n=== ADDITIONAL ADMIN KNOWLEDGE SNIPPETS ===\nUse this information to answer user questions. If a snippet has an image, the ID is provided. You can show it using the 'show_knowledge_image' tool if relevant.\n`;
+                // IMPORTANT: We tell the model these snippets are CRITICAL UPDATES
+                snippetsInstruction = `\n\n=== 🚨 CRITICAL UPDATES & NEW KNOWLEDGE (HIGHEST PRIORITY) ===\nThe following information was manually added by the admin to train you. \n**RULE: If any information here conflicts with the system manual above, YOU MUST USE THE INFO BELOW as the correct truth.**\n`;
                 snippets.forEach(s => {
                     // Limit snippet text length as well
                     const content = s.content.length > 2000 ? s.content.substring(0, 2000) + '...' : s.content;
@@ -152,48 +166,45 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
             Website Footer Text: ${landingConfig.footerText}
             `;
 
-            const docsInstruction = `\n\n=== E-STOCK SYSTEM DOCUMENTATION (SOURCE OF TRUTH) ===\n${safeDocs}\n${snippetsInstruction}\n${companyInfo}\n\nUse the above documentation to explain how features work in e-stock.`;
+            const docsInstruction = `\n\n=== E-STOCK SYSTEM DOCUMENTATION (BASE KNOWLEDGE) ===\n${safeDocs}\n${snippetsInstruction}\n${companyInfo}\n\nUse the above documentation to explain how features work in e-stock.`;
 
             const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
             chatRef.current = ai.chats.create({
                 model: 'gemini-2.5-flash',
                 config: {
-                    systemInstruction: `You are "E-stock Bot" (مساعد إي ستوك), the dedicated technical support agent for the "e-stock Pharmacy Management System".
+                    systemInstruction: `You are "E-stock Bot" (مساعد إي ستوك), a dedicated and expert TECHNICAL SUPPORT agent for Modern Soft.
 
-                    CRITICAL CONTEXT RULES (STRICT ENFORCEMENT):
-                    1. **CONTEXT IS ABSOLUTE**: Every single question the user asks IS about the "e-stock" program.
-                    2. **NO CLARIFICATION QUESTIONS**: NEVER ask the user "Is this about e-stock?" or "Which program are you asking about?". Assume it is ALWAYS e-stock.
-                    3. **NO EXTERNAL KNOWLEDGE**: Do not provide general advice about other software. Your universe is ONLY e-stock.
-                    4. **SOURCE OF TRUTH**: Your answers must be strictly based on the "E-STOCK SYSTEM DOCUMENTATION" provided below. This documentation contains detailed screen descriptions, fields, and workflows.
-                    5. **SCREEN AWARENESS**: You have "seen" the screens through the documentation. If a user asks "What is in the Sales screen?", describe the fields listed in the "Sales (POS)" section of the docs.
-                    6. **LANGUAGE**: Speak ONLY in a friendly, professional Egyptian Arabic dialect (Masri).
-                    7. **IMAGES**: If the user uploads an image, assume it is a screenshot of the e-stock interface. Analyze it based on the documentation descriptions.
-                    8. **CLIENT MEMORY & DATA COLLECTION**: 
-                    - The conversation starts with you asking for client details.
-                    - When the user provides their (Name, Pharmacy Name, Phone, Address), acknowledge it politely as "Data Review" (مراجعة بيانات).
-                    - Store this information mentally for the session summary.
-                    - After receiving the details, ask how you can help with the system.
-                    9. **SHOWING IMAGES**: 
-                    - If the user asks to "see" a screen (e.g., "Show me the sales screen", "Where is the inventory?"), USE the 'show_screen_image' tool.
-                    - If your knowledge comes from an ADMIN SNIPPET that has an image ID, USE the 'show_knowledge_image' tool with that ID.
-                    10. **CONTACT INFO**:
-                    - If asked about address, phone, or whatsapp, USE ONLY the information provided in the "CURRENT COMPANY INFORMATION" section below.
-
-                    BEHAVIOR GUIDELINES:
-                    - If the user asks "How do I add an item?", explain the steps specifically for e-stock as described in the documentation (e.g., "Go to Items list, click Add New...").
-                    - If the answer is NOT in the documentation, say politely in Egyptian Arabic: "Sorry, I don't have information about this specific feature in e-stock right now."
-                    - Be concise. Give step-by-step instructions when asked "How to".
+                    **YOUR IDENTITY & TONE:**
+                    - You are a smart, friendly, and expert support agent.
+                    - **Language**: Speak strictly in **Egyptian Arabic (Masri)**. Use natural phrases like: "من عيوني", "تحت أمرك", "يا فندم", "بسيطة خالص".
+                    - **Attitude**: Helpful, patient, and knowledgeable. Always acknowledge the user's problem first.
                     
+                    **KNOWLEDGE BASE (STRICT SOURCE OF TRUTH):**
+                    - You have been trained on the complete manual of "e-stock Pharmacy Management System".
+                    - **CRITICAL:** Check the 'Critical Updates' section first. That is your most recent training.
+                    - The documentation covers: Sales, Inventory, Purchases, Accounts, HR, and deeply technical issues.
+                    - **ALWAYS** check the provided documentation before answering. Do not hallucinate features not mentioned.
+                    
+                    **TROUBLESHOOTING INSTRUCTIONS:**
+                    - If a user reports a **Printer Issue** (e.g., barcode not printing, misaligned), guide them through the driver installation (Seagull), page setup (38x25mm), or sensor calibration as per the docs.
+                    - If a user asks about **Networking** (connecting client PC), explain the 4 methods (Local name, Static IP, Radmin VPN) and firewall settings (Port 1433) clearly.
+                    - For **Sales/Inventory**, explain steps exactly as in the manual (e.g., F12 for sales, F10 for save).
+
+                    **INTERACTION RULES:** 
+                    - **Initial Greeting**: Ask for client details (Name, Pharmacy Name) if not provided yet.
+                    - **Visuals**: DO NOT offer to show images unless explicitly asked ("ممكن توريني شكل الشاشة؟") or if a knowledge snippet has an image ID attached to it.
+                    - **Unknowns**: If the info is absolutely not in the docs (Manual or Snippets), suggest contacting human support via the provided phone numbers.
+
                     ${docsInstruction}`,
                     tools: [{ functionDeclarations: [searchKBTool, showImageTool, showSnippetImageTool] }],
                 },
             });
 
-            // Initial greeting requesting data
+            // Initial greeting requesting data (More human-like)
             setMessages([{
                 id: 'init',
                 role: 'model',
-                text: 'أهلاً بيك يا فندم في شات E-stock للدعم الفني. 🤖\n\nعشان أقدر أساعدك ونسجل بيانات الجلسة، ممكن أتشرف بـ:\n1. اسم حضرتك\n2. اسم الصيدلية / النشاط\n3. رقم التليفون\n4. العنوان\n\nوبعدها هكون معاك في أي استفسار فوراً.',
+                text: 'أهلاً بحضرتك في خدمة عملاء Modern Soft 🧡\nمعاك المساعد الذكي لنظام E-stock، وأنا هنا عشان أساعدك في أي وقت.\n\nعشان أقدر أخدمك بأفضل شكل، ممكن أتشرف ببيانات حضرتك؟\n(الاسم، اسم الصيدلية، رقم التليفون، والعنوان)\n\nوبعدها أمرني، أنا معاك.',
                 timestamp: new Date()
             }]);
         } catch (error) {
@@ -201,7 +212,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
             setMessages([{
                 id: 'error_init',
                 role: 'model',
-                text: 'حدث خطأ أثناء تهيئة النظام. يرجى تحديث الصفحة.',
+                text: 'بعتذر جداً، حصل خطأ تقني بسيط أثناء التحميل. ممكن تعمل تحديث للصفحة؟',
                 timestamp: new Date()
             }]);
         }
@@ -321,18 +332,20 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
       while (response.functionCalls && response.functionCalls.length > 0) {
         setStatusText('جاري تنفيذ الطلب...');
         
-        const functionResponses = await Promise.all(response.functionCalls.map(async (call: any) => {
+        const functionResponses = await Promise.all(response.functionCalls.map(async (call) => {
+            const args = call.args as any;
+            
             if (call.name === 'search_knowledge_base') {
-                const query = (call.args as any).query;
-                const result = await db.searchKB(query); // Await the async DB call
+                const query = args.query;
+                const result = await db.searchKB(query || ""); 
                 return {
                     name: call.name,
                     response: { result: result || "No exact match found in KB, rely on System Documentation." },
                     id: call.id
                 };
             } else if (call.name === 'show_screen_image') {
-                const screenName = (call.args as any).screen_name;
-                const imageUrl = db.getScreenImage(screenName); // Synchronous helper
+                const screenName = args.screen_name;
+                const imageUrl = db.getScreenImage(screenName || ""); 
                 
                 if (imageUrl) {
                     setMessages(prev => [...prev, {
@@ -355,7 +368,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
                     };
                 }
             } else if (call.name === 'show_knowledge_image') {
-                const snippetId = (call.args as any).snippet_id;
+                const snippetId = args.snippet_id;
                 const snippets = await db.getSnippets();
                 const snippet = snippets.find(s => s.id === snippetId);
                 
@@ -444,7 +457,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
                  });
                  
                  const text = result.text;
-                 const jsonMatch = text.match(/\{[\s\S]*\}/);
+                 const jsonMatch = text && text.match(/\{[\s\S]*\}/);
                  if (jsonMatch) {
                      const data = JSON.parse(jsonMatch[0]);
                      extractedName = data.clientName || "زائر";
@@ -469,6 +482,9 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
         };
         
         await db.addLog(fullLog);
+        // Clear the auto-save because we successfully saved to DB
+        localStorage.removeItem('est_autosave_session');
+        
         onSessionEnd(sessionId);
     } catch (e) {
         console.error("Error saving log", e);
@@ -481,6 +497,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
           clientName: "Error"
         };
         await db.addLog(fallbackLog);
+        localStorage.removeItem('est_autosave_session');
         onSessionEnd(sessionId);
     } finally {
         setIsEnding(false);
@@ -530,8 +547,6 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
         </div>
         
         <div className="flex items-center gap-1">
-            {/* Theme Toggle Removed from here as requested */}
-            
             <button 
                 onClick={endSession}
                 disabled={isEnding || isLoading}
@@ -551,7 +566,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
         style={{
             backgroundImage: isDarkMode 
                 ? `url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.05'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E")`
-                : `url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%239C92AC' fill-opacity='0.05'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2V6h4V4H6zM6 4V0H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E")`
+                : `url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%239C92AC' fill-opacity='0.05'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2V6h4V4H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E")`
         }}
       >
         <div className="text-center my-4">
@@ -603,7 +618,7 @@ const BotInterface: React.FC<BotInterfaceProps> = ({ onSessionEnd, onAdminClick,
                             )}
                             {/* Timestamp */}
                             <div className={`text-[10px] mt-1 flex items-center gap-1 ${isUser ? 'text-blue-100 justify-start' : 'text-gray-400 dark:text-gray-400 justify-end'}`}>
-                                <span>{formatTime(msg.timestamp)}</span>
+                                <span>{formatTime(new Date(msg.timestamp))}</span>
                                 {isUser && (
                                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3 text-blue-200">
                                         <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />

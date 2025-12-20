@@ -67,9 +67,15 @@ const ModernSoftLanding: React.FC<ModernSoftLandingProps> = ({ onOpenChat, isDar
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editForm) {
-      await db.saveLandingConfig(editForm);
-      setConfig(editForm);
-      setIsEditing(false);
+      try {
+        await db.saveLandingConfig(editForm);
+        setConfig(editForm);
+        setIsEditing(false);
+        alert('تم حفظ التعديلات بنجاح!');
+      } catch (error: any) {
+        console.error(error);
+        alert(`حدث خطأ أثناء الحفظ: ${error.message}`);
+      }
     }
   };
 
@@ -87,23 +93,60 @@ const ModernSoftLanding: React.FC<ModernSoftLandingProps> = ({ onOpenChat, isDar
     setEditForm({ ...editForm, products: newProducts });
   };
 
-  const handleProductImageUpload = (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  // Resize and compress image to avoid Firestore 1MB limit
+  const resizeImage = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            reject(new Error('Canvas context not available'));
+            return;
+        }
+        
+        // Max dimensions (e.g., 800x800 is usually sufficient for web)
+        const MAX_WIDTH = 800;
+        const MAX_HEIGHT = 800;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > height) {
+          if (width > MAX_WIDTH) {
+            height *= MAX_WIDTH / width;
+            width = MAX_WIDTH;
+          }
+        } else {
+          if (height > MAX_HEIGHT) {
+            width *= MAX_HEIGHT / height;
+            height = MAX_HEIGHT;
+          }
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        ctx.drawImage(img, 0, 0, width, height);
+        
+        // Compress to JPEG with 0.7 quality
+        resolve(canvas.toDataURL('image/jpeg', 0.7));
+      };
+      img.onerror = error => reject(error);
+    });
+  };
+
+  const handleProductImageUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       
-      // Simple size check (e.g. 1MB)
-      if (file.size > 1024 * 1024) {
-          alert('حجم الصورة كبير جداً. يرجى اختيار صورة أقل من 1 ميجابايت للحفاظ على أداء الموقع.');
-          return;
+      try {
+          // Resize before saving
+          const resizedBase64 = await resizeImage(file);
+          handleProductChange(index, 'image', resizedBase64);
+      } catch (error) {
+          console.error("Image resize failed", error);
+          alert("حدث خطأ أثناء معالجة الصورة. يرجى المحاولة مرة أخرى.");
       }
-
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-           handleProductChange(index, 'image', reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
     }
   };
 
@@ -204,11 +247,16 @@ const ModernSoftLanding: React.FC<ModernSoftLandingProps> = ({ onOpenChat, isDar
                   {config.products.map((product) => (
                       <div key={product.id} className="bg-white dark:bg-gray-900 rounded-2xl overflow-hidden shadow-sm hover:shadow-xl transition-all border border-gray-100 dark:border-gray-700 group">
                           <div className="h-48 bg-gray-200 dark:bg-gray-700 relative overflow-hidden">
-                              {product.image ? (
-                                  <img src={product.image} alt={product.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
-                              ) : (
-                                  <div className="w-full h-full flex items-center justify-center text-gray-400">لا توجد صورة</div>
-                              )}
+                              <img 
+                                src={product.image || "https://placehold.co/600x400/e2e8f0/64748b?text=No+Image"} 
+                                onError={(e) => {
+                                    const target = e.target as HTMLImageElement;
+                                    target.onerror = null;
+                                    target.src = "https://placehold.co/600x400/e2e8f0/64748b?text=No+Image";
+                                }}
+                                alt={product.name} 
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
+                              />
                           </div>
                           <div className="p-6">
                               <div className="flex justify-between items-start mb-2">
@@ -509,7 +557,7 @@ const ModernSoftLanding: React.FC<ModernSoftLandingProps> = ({ onOpenChat, isDar
                                                               رفع صورة من الجهاز
                                                               <input type="file" accept="image/*" className="hidden" onChange={(e) => handleProductImageUpload(idx, e)} />
                                                           </label>
-                                                          <span className="text-[10px] text-gray-400 dark:text-gray-500">يفضل صور صغيرة الحجم</span>
+                                                          <span className="text-[10px] text-gray-400 dark:text-gray-500">سيتم ضغط الصورة تلقائياً</span>
                                                       </div>
                                                   </div>
                                               </div>

@@ -1,10 +1,11 @@
 
 import React, { useState, useEffect } from 'react';
 import BotInterface from './components/BotInterface';
-import AdminDashboard from './components/AdminDashboard';
 import RatingModal from './components/RatingModal';
 import ModernSoftLanding from './components/ModernSoftLanding';
-import { AppMode } from './types';
+import AdminDashboard from './components/AdminDashboard';
+import { AppMode, ChatLog } from './types';
+import { db } from './services/db';
 
 const App: React.FC = () => {
   const [mode, setMode] = useState<AppMode>(AppMode.LANDING);
@@ -33,6 +34,42 @@ const App: React.FC = () => {
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    
+    // --- ABANDONED SESSION RECOVERY LOGIC ---
+    // Check if there was a session closed without "Ending"
+    const recoverAbandonedSession = async () => {
+        const abandonedSession = localStorage.getItem('est_autosave_session');
+        if (abandonedSession) {
+            try {
+                const data = JSON.parse(abandonedSession);
+                // Only save if it has meaningful content (more than just the welcome message)
+                if (data.messages && data.messages.length > 1) {
+                    console.log("Recovering abandoned session...");
+                    const fullLog: ChatLog = {
+                        id: data.id,
+                        timestamp: data.timestamp,
+                        duration: (Date.now() - data.timestamp) / 1000,
+                        userQuery: data.messages.map((m: any) => {
+                            const role = m.role === 'user' ? '👤 العميل' : '🤖 E-stock Bot';
+                            const imgTag = m.image ? ' [مرفق صورة]' : '';
+                            return `${role}: ${m.text}${imgTag}`;
+                        }).join('\n\n'),
+                        botResponse: "جلسة غير مكتملة (تم الاسترداد تلقائياً)",
+                        clientName: "زائر (جلسة مستعادة)"
+                    };
+                    
+                    await db.addLog(fullLog);
+                    console.log("Abandoned session saved to DB.");
+                }
+            } catch (e) {
+                console.error("Error recovering session", e);
+            }
+            // Clean up
+            localStorage.removeItem('est_autosave_session');
+        }
+    };
+    recoverAbandonedSession();
+
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     };

@@ -20,11 +20,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
   const [newPassword, setNewPassword] = useState('');
   const [resetStatus, setResetStatus] = useState<'idle' | 'success' | 'error'>('idle');
 
-  const [activeTab, setActiveTab] = useState<'analytics' | 'history' | 'upload'>('analytics');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'history' | 'training'>('analytics');
   const [kbItems, setKbItems] = useState<KBItem[]>([]);
   const [logs, setLogs] = useState<ChatLog[]>([]);
   const [feedback, setFeedback] = useState<Feedback[]>([]);
-  const [docsCount, setDocsCount] = useState<number>(0);
+  const [docsLength, setDocsLength] = useState<number>(0);
   
   // Knowledge Snippet State
   const [snippets, setSnippets] = useState<KnowledgeSnippet[]>([]);
@@ -32,10 +32,8 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
   const [snippetImage, setSnippetImage] = useState<string | null>(null);
   
   // PDF Upload State
-  const [pdfDescription, setPdfDescription] = useState('');
   const [pdfUploading, setPdfUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
-  const [uploadProgressPercent, setUploadProgressPercent] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState(false);
   
@@ -61,7 +59,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    // For this demo, we use a hardcoded recovery key: 'admin-recovery'
     if (resetKey.trim() === 'admin-recovery') {
         if (newPassword.length < 4) {
             setResetStatus('error');
@@ -72,7 +69,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
         setResetStatus('success');
         setErrorMsg('تم تغيير كلمة المرور بنجاح! جاري التحويل...');
         
-        // Reset and switch back to login after delay
         setTimeout(() => {
             setIsResetMode(false);
             setResetStatus('idle');
@@ -88,25 +84,23 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
   };
 
   const refreshData = async () => {
-    // Fetch data asynchronously
     const kb = await db.getKB();
     const l = await db.getLogs();
     const f = await db.getFeedback();
-    const d = await db.getDocs();
+    const dLen = await db.getDocLength();
     const s = await db.getSnippets();
     
     setKbItems(kb);
     setLogs(l);
     setFeedback(f);
-    setDocsCount(d ? d.length : 0);
+    setDocsLength(dLen);
     setSnippets(s);
   };
 
-  // --- Snippet Image Handler ---
   const handleSnippetImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
       if (e.target.files && e.target.files[0]) {
           const file = e.target.files[0];
-          if (file.size > 1024 * 1024) { // 1MB limit check
+          if (file.size > 1024 * 1024) { 
               alert("حجم الصورة كبير جداً، يرجى اختيار صورة أصغر من 1 ميجابايت.");
               return;
           }
@@ -142,82 +136,49 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
       }
   };
 
-  // --- PDF Handler ---
+  // --- PDF Handler (Monolithic) ---
   const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Reset states
     setUploadError(null);
     setUploadSuccess(false);
-    setUploadProgressPercent(0);
 
     if (file.type !== 'application/pdf') {
-        setUploadError('عفواً، الملف المختار ليس PDF. يرجى اختيار ملف بصيغة PDF.');
-        return;
-    }
-
-    if (!pdfDescription.trim()) {
-        setUploadError('يرجى إدخال وصف للملف أولاً لتسهيل استرجاع المعلومات.');
-        if (pdfInputRef.current) pdfInputRef.current.value = '';
+        setUploadError('عفواً، الملف المختار ليس PDF.');
         return;
     }
 
     setPdfUploading(true);
-    setUploadProgress('جاري تهيئة المكتبة...');
+    setUploadProgress('جاري قراءة الملف...');
 
     try {
-        // Access pdfjsLib from window
         const pdfjsLib = (window as any).pdfjsLib;
-        
-        if (!pdfjsLib) {
-            throw new Error('مكتبة PDF غير متوفرة بعد. يرجى الانتظار قليلاً أو تحديث الصفحة.');
-        }
-
-        // Ensure worker is set
+        if (!pdfjsLib) throw new Error('مكتبة PDF غير متوفرة.');
         if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
              pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
         }
 
-        setUploadProgress('جاري قراءة الملف...');
         const arrayBuffer = await file.arrayBuffer();
-        
         const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
         const pdf = await loadingTask.promise;
-        
-        let fullText = '';
         const totalPages = pdf.numPages;
 
+        let fullText = "";
+
         for (let i = 1; i <= totalPages; i++) {
-            const percent = Math.round((i / totalPages) * 100);
-            setUploadProgressPercent(percent);
             setUploadProgress(`جاري معالجة صفحة ${i} من ${totalPages}...`);
-            
             const page = await pdf.getPage(i);
             const textContent = await page.getTextContent();
             const pageText = textContent.items.map((item: any) => item.str).join(' ');
-            fullText += `\n--- الصفحة ${i} ---\n${pageText}\n`;
+            fullText += `\n--- الصفحة ${i} ---\n${pageText}`;
         }
         
-        setUploadProgress('جاري حفظ البيانات...');
-        
-        const existingDocs = await db.getDocs();
-        // Check if total size would be too large for typical localStorage
-        if (existingDocs.length + fullText.length > 2000000) { // ~2MB soft limit warning
-             if (!window.confirm("حجم البيانات أصبح كبيراً جداً وقد يؤثر على أداء المتصفح. هل تريد الاستمرار؟")) {
-                 throw new Error("تم إلغاء العملية بواسطة المستخدم.");
-             }
-        }
+        // Save full text
+        await db.saveDocs(fullText);
+        setDocsLength(fullText.length);
 
-        const newDocEntry = `\n\n=== ملف جديد: ${pdfDescription} (تاريخ: ${new Date().toLocaleDateString('ar-EG')}) ===\n${fullText}`;
-        
-        await db.saveDocs(existingDocs + newDocEntry);
-        setDocsCount((existingDocs + newDocEntry).length);
-        
         setUploadSuccess(true);
-        setPdfDescription('');
-        
-        // Auto hide success message after 5 seconds
         setTimeout(() => setUploadSuccess(false), 5000);
 
     } catch (error: any) {
@@ -226,16 +187,15 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
     } finally {
         setPdfUploading(false);
         setUploadProgress('');
-        setUploadProgressPercent(0);
         if (pdfInputRef.current) pdfInputRef.current.value = '';
     }
   };
 
   const handleClearDocs = async () => {
-      if(window.confirm('⚠️ تحذير هام:\n\nهل أنت متأكد من حذف كل ملفات PDF والبيانات الإضافية؟\nسيتم استعادة وضع المصنع فقط.\n\nلا يمكن التراجع عن هذه الخطوة.')) {
+      if(window.confirm('⚠️ تحذير هام: سيتم حذف الدليل المرفق بالكامل.')) {
           const defaultLength = await db.resetDocs();
-          setDocsCount(defaultLength);
-          alert('✅ تم حذف البيانات الإضافية واستعادة الذاكرة الأصلية بنجاح.');
+          setDocsLength(defaultLength);
+          alert('✅ تم حذف الدليل بنجاح.');
       }
   };
 
@@ -245,23 +205,17 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
         alert('لا توجد بيانات للتصدير');
         return;
     }
-
-    // Get headers
     const headers = Object.keys(data[0]);
-    
-    // Convert to CSV string with BOM for Arabic support
     const csvContent = [
         headers.join(','),
         ...data.map(row => headers.map(fieldName => {
             let cell = row[fieldName] === null || row[fieldName] === undefined ? '' : row[fieldName].toString();
-            // Escape quotes and wrap in quotes if contains comma or newline
             if (cell.search(/("|,|\n)/g) >= 0) {
                 cell = `"${cell.replace(/"/g, '""')}"`;
             }
             return cell;
         }).join(','))
     ].join('\n');
-
     const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -291,10 +245,8 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
         alert('لا توجد سجلات للطباعة');
         return;
     }
-
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-
     const content = `
       <html dir="rtl" lang="ar">
         <head>
@@ -333,10 +285,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 font-size: 11px;
                 margin-top: 5px;
             }
-            @media print {
-                body { padding: 0; }
-                .no-print { display: none; }
-            }
+            @media print { body { padding: 0; } .no-print { display: none; } }
           </style>
         </head>
         <body>
@@ -345,7 +294,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
             <p>Modern Soft - e-stock Support Agent</p>
             <p style="font-size: 12px; color: #999">تم االستخراج بتاريخ: ${new Date().toLocaleString('ar-EG')}</p>
           </div>
-          
           <div class="logs-container">
             ${logs.map(log => `
                 <div class="session-card">
@@ -364,14 +312,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 </div>
             `).join('')}
           </div>
-          
-          <script>
-            window.onload = function() { window.print(); }
-          </script>
+          <script>window.onload = function() { window.print(); }</script>
         </body>
       </html>
     `;
-
     printWindow.document.write(content);
     printWindow.document.close();
   };
@@ -393,7 +337,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
     ? (feedback.reduce((acc, curr) => acc + curr.rating, 0) / feedback.length).toFixed(1) 
     : '0';
 
-  // Group logs by date for trend chart
   const logsByDate = logs.reduce((acc: any, log) => {
       const date = new Date(log.timestamp).toLocaleDateString('ar-EG', { month: 'short', day: 'numeric' });
       acc[date] = (acc[date] || 0) + 1;
@@ -452,7 +395,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 </button>
                 <div className="text-center pt-2">
                     <button 
-                        type="button"
+                        type="button" 
                         onClick={() => { setIsResetMode(true); setErrorMsg(''); setResetStatus('idle'); }}
                         className="text-sm text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 underline transition-colors"
                     >
@@ -543,10 +486,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 سجل المحادثات
             </button>
             <button 
-                onClick={() => setActiveTab('upload')}
-                className={`flex-1 md:flex-none px-5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${activeTab === 'upload' ? 'bg-white dark:bg-gray-600 text-blue-600 dark:text-blue-300 shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
+                onClick={() => setActiveTab('training')}
+                className={`flex-1 md:flex-none px-5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${activeTab === 'training' ? 'bg-white dark:bg-gray-600 text-blue-600 dark:text-blue-300 shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
             >
-                إدارة المعرفة
+                تدريب البوت (المعرفة)
             </button>
             </div>
         </div>
@@ -574,7 +517,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 </div>
                 <div className="flex items-end justify-between">
                     <p className="text-3xl font-bold text-gray-800 dark:text-white">{averageRating}<span className="text-lg text-gray-400 font-normal">/5.0</span></p>
-                    <span className="text-green-500 dark:text-green-400 text-xs font-bold bg-green-50 dark:bg-green-900/30 px-2 py-1 rounded-full">+4.2%</span>
                 </div>
               </div>
               <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm flex flex-col justify-between h-32">
@@ -588,9 +530,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                 <h3 className="text-gray-400 dark:text-gray-500 font-medium text-xs uppercase tracking-wider">حجم المعرفة</h3>
                 <div className="flex items-end justify-between">
                     <p className="text-3xl font-bold text-gray-800 dark:text-white">
-                        {(docsCount / 1024).toFixed(1)} <span className="text-lg text-gray-400 font-normal">ك.ب</span>
+                        {(docsLength / 1024).toFixed(1)} <span className="text-lg text-gray-400 font-normal">ك.ب</span>
                     </p>
-                    <span className="text-purple-500 dark:text-purple-400 text-xs font-bold bg-purple-50 dark:bg-purple-900/30 px-2 py-1 rounded-full">نشط</span>
+                    <span className="text-green-500 dark:text-green-400 text-xs font-bold bg-green-50 dark:bg-green-900/30 px-2 py-1 rounded-full">جاهز</span>
                 </div>
               </div>
             </div>
@@ -634,20 +576,27 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
           </div>
         )}
 
-        {/* --- Knowledge Management Section --- */}
-        {activeTab === 'upload' && (
-          <div className="max-w-3xl mx-auto space-y-6 animate-in fade-in duration-300">
+        {/* --- Training / Knowledge Management Section --- */}
+        {activeTab === 'training' && (
+          <div className="max-w-3xl mx-auto space-y-8 animate-in fade-in duration-300">
              
-             {/* Snippet Entry Box */}
-             <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm">
-                 <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4 flex items-center gap-2">
-                     <span>✍️</span> إضافة معلومة جديدة
+             {/* 1. Quick Info Snippets (Highest Priority) */}
+             <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm relative overflow-hidden">
+                 <div className="absolute top-0 right-0 w-2 h-full bg-orange-500"></div>
+                 <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-2 flex items-center gap-2">
+                     <span>⚡</span> تدريب سريع (أولوية قصوى)
                  </h3>
+                 <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                     استخدم هذا الجزء لتعليم البوت إجابات محددة، أو إضافة معلومات غير موجودة في الدليل، أو تصحيح معلومة خاطئة. 
+                     <br/>
+                     <span className="text-xs text-orange-600 dark:text-orange-400 font-bold">ملاحظة: المعلومات المضافة هنا لها الأولوية وتلغي ما في الدليل في حالة التعارض.</span>
+                 </p>
+
                  <div className="space-y-3">
                      <textarea 
                         value={snippetText}
                         onChange={e => setSnippetText(e.target.value)}
-                        placeholder="اكتب المعلومة هنا.. (مثال: طريقة حل مشكلة 505 في السيرفر هي...)"
+                        placeholder="مثال: إذا سأل العميل عن سعر النسخة الجديدة، قل له 5000 جنيه بدلاً من 4000."
                         className="w-full p-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-gray-700 dark:text-gray-100 min-h-[100px] placeholder-gray-400 dark:placeholder-gray-500"
                      />
                      
@@ -656,7 +605,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5">
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
                             </svg>
-                            إرفاق صورة
+                            إرفاق صورة توضيحية
                             <input 
                                 type="file" 
                                 accept="image/*" 
@@ -680,7 +629,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                             disabled={!snippetText.trim()}
                             className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-bold shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                          >
-                             إضافة
+                             حفظ المعلومة
                          </button>
                      </div>
                  </div>
@@ -689,7 +638,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
              {/* Existing Snippets List */}
              {snippets.length > 0 && (
                  <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm">
-                     <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4">المعلومات المضافة ({snippets.length})</h3>
+                     <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4">معلومات مضافة يدوياً ({snippets.length})</h3>
                      <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2 scrollbar-thin">
                          {snippets.map(snippet => (
                              <div key={snippet.id} className="bg-gray-50 dark:bg-gray-700/50 p-4 rounded-xl border border-gray-200 dark:border-gray-600 flex gap-4 items-start group">
@@ -716,15 +665,17 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                  </div>
              )}
 
-             <div className="bg-white dark:bg-gray-800 p-8 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm text-center">
+             {/* 2. Full Manual Upload (Base Knowledge) */}
+             <div className="bg-white dark:bg-gray-800 p-8 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm text-center relative overflow-hidden">
+                 <div className="absolute top-0 right-0 w-2 h-full bg-blue-500"></div>
                  <div className="w-16 h-16 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-full flex items-center justify-center mx-auto mb-6">
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-8 h-8">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
                     </svg>
                  </div>
-                 <h3 className="text-xl font-bold text-gray-800 dark:text-white mb-2">تحديث قاعدة المعرفة (PDF)</h3>
-                 <p className="text-gray-500 dark:text-gray-400 text-sm mb-8 max-w-sm mx-auto leading-relaxed">
-                     يمكنك رفع ملفات PDF (مثل أدلة الاستخدام أو المستندات الفنية) ليقوم البوت بقراءتها والتعلم منها تلقائياً.
+                 <h3 className="text-xl font-bold text-gray-800 dark:text-white mb-2">الدليل الكامل (قاعدة المعرفة الأساسية)</h3>
+                 <p className="text-gray-500 dark:text-gray-400 text-sm mb-8 max-w-md mx-auto leading-relaxed">
+                     هذا الخيار يستخدم عند وجود تحديث كبير في النظام أو دليل مستخدم جديد بصيغة PDF. سيتم استبدال الدليل القديم بالكامل.
                  </p>
                  
                  {/* Notifications */}
@@ -735,23 +686,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                  )}
                  {uploadSuccess && (
                      <div className="bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 p-4 rounded-xl text-sm font-medium mb-4 text-center border border-green-100 dark:border-green-800 animate-in slide-in-from-top-2">
-                         تم رفع الملف بنجاح! تم تحليل واستخراج البيانات.
+                         تم تحديث الدليل بنجاح!
                      </div>
                  )}
 
                  <div className="space-y-4">
-                     <div className="text-right">
-                         <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1 uppercase tracking-wide">وصف الملف</label>
-                         <input 
-                            type="text" 
-                            value={pdfDescription}
-                            onChange={(e) => setPdfDescription(e.target.value)}
-                            placeholder="مثال: دليل المستخدم 2025..."
-                            className="w-full p-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-gray-700 dark:text-gray-100 disabled:opacity-50"
-                            disabled={pdfUploading}
-                         />
-                     </div>
-
                      <div className="flex flex-col gap-3">
                          <input 
                             type="file" 
@@ -765,13 +704,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                              <div className="w-full bg-gray-100 dark:bg-gray-700 rounded-xl overflow-hidden p-4">
                                  <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mb-2">
                                      <span>{uploadProgress}</span>
-                                     <span>{uploadProgressPercent}%</span>
+                                     <span className="animate-pulse">جاري المعالجة...</span>
                                  </div>
-                                 <div className="w-full bg-gray-200 dark:bg-gray-600 rounded-full h-2">
-                                     <div 
-                                        className="bg-blue-600 h-2 rounded-full transition-all duration-300 ease-out"
-                                        style={{ width: `${uploadProgressPercent}%` }}
-                                     ></div>
+                                 <div className="w-full bg-gray-200 dark:bg-gray-600 rounded-full h-2 overflow-hidden">
+                                     <div className="bg-blue-600 h-2 rounded-full animate-progress-indeterminate"></div>
                                  </div>
                              </div>
                          ) : (
@@ -780,20 +716,20 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                                 disabled={pdfUploading}
                                 className="w-full py-3 rounded-xl font-bold text-white transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700"
                              >
-                                اختر ملف PDF
+                                اختر ملف PDF (الدليل)
                              </button>
                          )}
                      </div>
                  </div>
                  
-                 {docsCount > 0 && (
+                 {docsLength > 0 && (
                      <div className="mt-8 pt-6 border-t border-gray-100 dark:border-gray-700 flex justify-between items-center">
                          <div className="text-right">
-                             <p className="text-sm font-bold text-gray-800 dark:text-white">حالة الذاكرة الحالية</p>
+                             <p className="text-sm font-bold text-gray-800 dark:text-white">حالة الذاكرة الأساسية</p>
                              <div className="flex items-center gap-2">
-                                <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse"></span>
-                                <p className="text-xs font-medium text-purple-600 dark:text-purple-400">
-                                     {docsCount.toLocaleString()} حرف
+                                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
+                                <p className="text-xs font-medium text-green-600 dark:text-green-400">
+                                     {docsLength.toLocaleString()} حرف (محفوظ)
                                 </p>
                              </div>
                          </div>
@@ -802,7 +738,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                             disabled={pdfUploading}
                             className="text-xs font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg transition-colors text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50"
                          >
-                             حذف الذاكرة
+                             حذف الدليل
                          </button>
                      </div>
                  )}
@@ -813,44 +749,24 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
         {/* --- History Viewer Section --- */}
         {activeTab === 'history' && (
           <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden animate-in fade-in duration-300">
-            <div className="p-4 border-b border-gray-50 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-700/30 flex justify-between items-center">
+             {/* ... existing history code ... */}
+             <div className="p-4 border-b border-gray-50 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-700/30 flex justify-between items-center">
                 <h3 className="font-bold text-gray-700 dark:text-gray-200 text-sm">أحدث الجلسات</h3>
+                {/* ... Buttons ... */}
                 <div className="flex items-center gap-2">
-                    <button 
-                        onClick={handlePrintLogs}
-                        className="text-xs flex items-center gap-1 text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 px-3 py-1.5 rounded-lg transition-colors font-semibold border border-red-100 dark:border-red-800"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0110.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0l.229 2.523a1.125 1.125 0 01-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0021 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 00-1.913-.247M6.34 18H5.25A2.25 2.25 0 013 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 011.913-.247m10.5 0a48.536 48.536 0 00-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5zm-3 0h.008v.008H15V10.5z" />
-                        </svg>
-                        طباعة / PDF
-                    </button>
-                    <button 
-                        onClick={handleExportLogs}
-                        className="text-xs flex items-center gap-1 text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 px-3 py-1.5 rounded-lg transition-colors font-semibold"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                        </svg>
-                        تصدير (CSV)
-                    </button>
-                    <span className="text-xs text-gray-400 bg-white dark:bg-gray-700 px-2 py-1 rounded-md border border-gray-200 dark:border-gray-600">{logs.length} المجموع</span>
+                    <button onClick={handlePrintLogs} className="text-xs flex items-center gap-1 text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 px-3 py-1.5 rounded-lg font-semibold">طباعة / PDF</button>
+                    <button onClick={handleExportLogs} className="text-xs flex items-center gap-1 text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-3 py-1.5 rounded-lg font-semibold">تصدير (CSV)</button>
+                    <span className="text-xs text-gray-400 bg-white dark:bg-gray-700 px-2 py-1 rounded-md">{logs.length} المجموع</span>
                 </div>
-            </div>
-            <div className="divide-y divide-gray-50 dark:divide-gray-700">
+             </div>
+             <div className="divide-y divide-gray-50 dark:divide-gray-700">
               {logs.length > 0 ? logs.map(log => (
                 <div key={log.id} className="p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition group cursor-pointer">
-                  <div className="flex justify-between items-start mb-2">
+                   {/* Log details */}
+                   <div className="flex justify-between items-start mb-2">
                       <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/30 px-2 py-0.5 rounded-md">
-                              {new Date(log.timestamp).toLocaleDateString('ar-EG')}
-                          </span>
-                          <span className="text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded-md flex items-center gap-1">
-                              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3 text-gray-400">
-                                <path d="M10 8a3 3 0 100-6 3 3 0 000 6zM3.465 14.493a1.23 1.23 0 00.41 1.412A9.957 9.957 0 0010 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002 7.002 0 00-13.074.003z" />
-                              </svg>
-                              {log.clientName || 'زائر'}
-                          </span>
+                          <span className="text-xs font-bold text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/30 px-2 py-0.5 rounded-md">{new Date(log.timestamp).toLocaleDateString('ar-EG')}</span>
+                          <span className="text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded-md">{log.clientName || 'زائر'}</span>
                       </div>
                       <span className="text-xs text-gray-400 font-mono" dir="ltr">{log.duration.toFixed(0)}s</span>
                   </div>
@@ -860,9 +776,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ isDarkMode, toggleTheme
                   </div>
                   <details className="group/details">
                       <summary className="text-xs text-blue-500 cursor-pointer hover:underline list-none select-none">عرض التفاصيل...</summary>
-                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-2 bg-gray-50 dark:bg-gray-700/50 p-2 rounded leading-relaxed whitespace-pre-wrap font-mono">
-                          {log.userQuery}
-                      </p>
+                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-2 bg-gray-50 dark:bg-gray-700/50 p-2 rounded leading-relaxed whitespace-pre-wrap font-mono">{log.userQuery}</p>
                   </details>
                 </div>
               )) : (
